@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>衛星熱平衡模擬 Satellite Thermal Balance</title>
+<style>
+:root{--bg:#0d0a12;--panel:#1a1426;--panel2:#120e1e;--ink:#f0eaf7;--mut:#a99bc0;--acc:#ff9d5c;--acc2:#6fd3ff;--bad:#ff7a7a;--ok:#5ee08a;--line:#352a52}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;background:radial-gradient(1100px 600px at 85% -10%,#3a1e3f 0,var(--bg) 55%);color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC","PingFang TC",sans-serif;line-height:1.55}
+header{padding:22px 16px 6px;max-width:1080px;margin:auto}
+h1{margin:0;font-size:clamp(24px,5vw,38px)}h1 .en{color:var(--acc);font-size:.55em;display:block;letter-spacing:.14em;text-transform:uppercase}
+.sub{color:var(--mut);max-width:76ch}
+main{max-width:1080px;margin:auto;padding:12px 16px 28px;display:grid;gap:14px}
+.card{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);border-radius:14px;padding:16px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+.card h2{margin:0 0 10px;font-size:18px}.card h2 span{color:var(--acc2);font-size:12px;letter-spacing:.12em;text-transform:uppercase;margin-left:6px}
+.grid{display:grid;gap:12px}@media(min-width:860px){.grid.side{grid-template-columns:330px 1fr}.grid.two{grid-template-columns:1fr 1fr}}
+.ctl{margin-bottom:10px}.ctl label{display:flex;justify-content:space-between;font-size:13px;color:var(--mut)}
+.ctl label b{color:var(--acc);font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--acc);height:28px}
+.btnrow{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:12px}
+button{background:transparent;color:var(--acc2);border:1px solid var(--line);border-radius:10px;padding:10px 4px;font:inherit;font-weight:700;cursor:pointer;font-size:13.5px}
+button.on{background:var(--acc);color:#1c0f00;border-color:var(--acc)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px;margin-bottom:12px}
+.kpi{background:#0e0a18;border:1px solid var(--line);border-radius:11px;padding:10px}
+.kpi b{display:block;font-size:19px;color:var(--acc)} .kpi small{color:var(--mut)}
+canvas{width:100%;height:auto;display:block;background:#0a0714;border:1px solid var(--line);border-radius:11px}
+.note{color:var(--mut);font-size:13px}
+table{width:100%;border-collapse:collapse;font-size:13.5px}th,td{padding:6px;border-bottom:1px solid var(--line);text-align:right}
+th{color:var(--mut)}td:first-child,th:first-child{text-align:left}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
+footer{max-width:1080px;margin:auto;padding:0 16px 34px;color:var(--mut);font-size:13px}
+code{color:var(--acc2)}
+</style>
+</head>
+<body>
+<header>
+<h1>衛星熱平衡模擬<span class="en">Satellite Thermal Balance</span></h1>
+<p class="sub">五節點熱網路（結構艙、電池、酬載、散熱板、太陽能板）在軌道熱環境中暫態求解：太陽直射、地球紅外輻射與反照率（albedo）隨軌道相位變化，β 角決定食（eclipse）長度；節點間以傳導與輻射耦合，散熱板向深空輻射排熱。含電池恆溫加熱器與散熱板面積估算（radiator sizing）。</p>
+</header>
+<main>
+<section class="card">
+<h2>模擬<span>Simulation</span></h2>
+<div class="grid side">
+<div>
+<div class="btnrow">
+<button data-preset="leo550" class="on">LEO 550</button>
+<button data-preset="sso800">SSO 800</button>
+<button data-preset="meo">MEO 8000</button>
+<button data-preset="geo">GEO</button>
+</div>
+<div id="controls"></div>
+<p class="note">太陽常數 S=1361 W/m²、地球紅外 237 W/m²（全球平均出射）。β 角為太陽方向與軌道面夾角：|β| 越大食越短，超過臨界角後全軌道日照（full-sun）。</p>
+</div>
+<div>
+<div class="kpis" id="kpis"></div>
+<canvas id="ts" width="680" height="340" aria-label="各節點溫度隨時間變化"></canvas>
+<p class="note">最後兩圈的節點溫度（°C），灰色區塊為食（eclipse）。半隱式 Newton 法求解非線性輻射項（T⁴）。</p>
+<canvas id="flux" width="680" height="250" aria-label="軌道平均熱流收支"></canvas>
+<p class="note">最後一圈平均熱流收支（W）：吸收（太陽／反照／地球紅外）＋內部耗散（含加熱器）≈ 向深空輻射排出，差額即能量守恆殘差。</p>
+</div>
+</div>
+</section>
+
+<section class="card">
+<h2>節點溫度與散熱板尺寸<span>Nodes &amp; Radiator Sizing</span></h2>
+<div class="grid two">
+<div><table id="nodes"><thead><tr><th>節點</th><th>最低 °C</th><th>平均 °C</th><th>最高 °C</th><th>熱容 kJ/K</th></tr></thead><tbody></tbody></table>
+<p class="note" id="heaternote"></p></div>
+<div>
+<table id="sizing"><thead><tr><th>目標散熱板溫度</th><th>所需面積 (m²)</th><th>單位面積排熱 (W/m²)</th></tr></thead><tbody></tbody></table>
+<p class="note" id="sizingnote"></p>
+</div>
+</div>
+</section>
+
+<section class="card">
+<h2>β 角掃描<span>Beta Sweep</span></h2>
+<canvas id="beta" width="680" height="260" aria-label="平均溫度與食比例對 beta 角"></canvas>
+<p class="note">β 由 −90° 至 +90°：食比例（灰，右軸概念）隨 |β| 增大而消失，結構艙與散熱板平均溫度隨之上升——熱設計必須同時校核最冷（β≈0、長食）與最熱（full-sun）兩種極端案例。</p>
+</section>
+
+<section class="card">
+<h2>模型說明<span>Model</span></h2>
+<p class="note">圓軌道、圓柱形地影：食比例 f<sub>e</sub>=(1/π)·acos(√(h²+2R<sub>e</sub>h)/((R<sub>e</sub>+h)cosβ))，|β|&gt;asin(R<sub>e</sub>/(R<sub>e</sub>+h)) 時無食。地球視因子 F≈(R<sub>e</sub>/r)²；反照熱流以地球相位因子 ½(1+cosβ·cos u) 近似。各節點：C<sub>i</sub>dT<sub>i</sub>/dt = Q<sub>太陽</sub>+Q<sub>反照</sub>+Q<sub>地球紅外</sub>+Q<sub>內部</sub> − εσA(T<sub>i</sub>⁴−T<sub>空</sub>⁴) + ΣG<sub>ij</sub>(T<sub>j</sub>−T<sub>i</sub>) + Σℛ<sub>ij</sub>(T<sub>j</sub>⁴−T<sub>i</sub>⁴)，以半隱式 Newton 迭代求解。散熱板尺寸 A=Q/(εσ(T⁴−T<sub>sink</sub>⁴))。</p>
+</section>
+</main>
+<footer>
+<p><strong>免責聲明 Disclaimer：</strong>本網站為非營利教育用途。節點劃分、視因子、反照相位與材料參數皆為示意／教學模型，未含詳細幾何遮蔽、多重反射、MLI 層間模型與真實任務剖面；結果不可用於真實衛星熱設計。</p>
+</footer>
+<script>
+(function(){
+'use strict';
+var SIGMA=5.670374419e-8, RE=6371, MU=398600.4418, S_SOLAR=1361, E_IR=237, T_SPACE=3;
+var DEFAULTS={altKm:550,betaDeg:30,albedo:0.30,busPower:120,payloadPower:80,
+  radiatorArea:1.2,mliEps:0.05,busAlpha:0.35,orbits:6};
+var PRESETS={leo550:{},sso800:{altKm:800,betaDeg:75},meo:{altKm:8000,betaDeg:20},
+  geo:{altKm:35786,betaDeg:0,busPower:300,payloadPower:400,radiatorArea:5.0}};
+function withDefaults(p){var o={},k;for(k in DEFAULTS)o[k]=DEFAULTS[k];if(p)for(k in p)o[k]=p[k];return o;}
+
+function orbitPeriodMin(altKm){var r=RE+altKm;return 2*Math.PI*Math.sqrt(r*r*r/MU)/60;}
+function eclipseFraction(altKm,betaDeg){
+  var r=RE+altKm,beta=Math.abs(betaDeg)*Math.PI/180;
+  var betaStar=Math.asin(RE/r);
+  if(beta>=betaStar)return 0;
+  var arg=Math.sqrt(altKm*altKm+2*RE*altKm)/(r*Math.cos(beta));
+  return Math.acos(Math.min(1,arg))/Math.PI;
+}
+function isEclipse(altKm,betaDeg,u){
+  var r=RE+altKm,beta=betaDeg*Math.PI/180;
+  var px=r*Math.cos(u),py=r*Math.sin(u);
+  var sx=Math.cos(beta),sz=Math.sin(beta); // sun dir, projection along +x
+  var dot=px*sx; // pos . sun (py,0 . sun = 0)
+  if(dot>=0)return false;
+  var perp2=r*r-dot*dot;
+  return perp2<RE*RE;
+}
+function equilibriumTemp(Q,eps,area,Tsink){
+  Tsink=Tsink||0;
+  return Math.pow(Q/(eps*SIGMA*area)+Math.pow(Tsink,4),0.25);
+}
+function radiatorArea(Q,Ttarget,eps,Tsink){
+  Tsink=Tsink||0;
+  var denom=eps*SIGMA*(Math.pow(Ttarget,4)-Math.pow(Tsink,4));
+  return denom>0?Q/denom:Infinity;
+}
+
+/* Node definitions: orientation drives solar factor; earthView scales Earth fluxes */
+function buildNodes(p){
+  return [
+   {id:'bus',name:'結構艙 Bus',color:'#ff9d5c',C:150e3,Qint:p.busPower,
+    radArea:2.0,eps:p.mliEps,solarArea:0.35,alpha:p.busAlpha,orient:'avg',earthView:0.5},
+   {id:'battery',name:'電池 Battery',color:'#5ee08a',C:40e3,Qint:10,
+    radArea:0.15,eps:0.10,solarArea:0.02,alpha:0.4,orient:'avg',earthView:0.1,heaterW:25,heaterOnK:278},
+   {id:'payload',name:'酬載 Payload',color:'#6fd3ff',C:80e3,Qint:p.payloadPower,
+    radArea:0.6,eps:0.30,solarArea:0.30,alpha:0.40,orient:'ram',earthView:0.8},
+   {id:'radiator',name:'散熱板 Radiator',color:'#ff7ab8',C:25e3,Qint:0,
+    radArea:p.radiatorArea,eps:0.85,solarArea:p.radiatorArea,alpha:0.18,orient:'edge',earthView:0.12},
+   {id:'array',name:'太陽能板 Array',color:'#ffd75c',C:30e3,Qint:0,
+    radArea:6.0,eps:0.85,solarArea:3.0,alpha:0.62,orient:'sun',earthView:0.3}
+  ];
+}
+var CONDUCT=[[0,1,2.0],[0,2,5.0],[0,3,10.0],[0,4,0.5],[2,3,4.0]]; // W/K, heat pipes etc.
+var RADCOUPLE=[[0,3,2.0e-9],[2,0,1.0e-9]]; // W/K^4
+
+function envFluxes(p,node,u){
+  var r=RE+p.altKm,beta=p.betaDeg*Math.PI/180;
+  var eclipse=isEclipse(p.altKm,p.betaDeg,u);
+  var F=Math.pow(RE/r,2); // Earth view factor (nadir plate)
+  var solarFactor=0;
+  if(!eclipse){
+    if(node.orient==='sun')solarFactor=1;
+    else if(node.orient==='avg')solarFactor=0.55;
+    else if(node.orient==='edge')solarFactor=0.08;
+    else if(node.orient==='ram')solarFactor=Math.max(0,-Math.sin(u)*Math.cos(beta));
+  }
+  var solar=S_SOLAR*node.alpha*node.solarArea*solarFactor;
+  var phase=0.5*(1+Math.cos(beta)*Math.cos(u));
+  var albedo=S_SOLAR*p.albedo*node.alpha*node.solarArea*F*phase*(eclipse?0.1:1)*(node.orient==='edge'?0.3:1);
+  var earthIR=E_IR*node.eps*node.radArea*node.earthView*F;
+  return {solar:solar,albedo:albedo,earthIR:earthIR,eclipse:eclipse,viewFactor:F};
+}
+
+function solveLinear(A,b){
+  var n=b.length,M=A.map(function(row,i){return row.concat([b[i]]);});
+  for(var c=0;c<n;c++){
+    var piv=c;for(var r2=c+1;r2<n;r2++)if(Math.abs(M[r2][c])>Math.abs(M[piv][c]))piv=r2;
+    var tmp=M[c];M[c]=M[piv];M[piv]=tmp;
+    for(var r3=0;r3<n;r3++){if(r3===c)continue;var f=M[r3][c]/M[c][c];
+      for(var k=c;k<=n;k++)M[r3][k]-=f*M[c][k];}
+  }
+  return M.map(function(row,i){return row[n]/row[i];});
+}
+
+function simulate(pIn,opts){
+  var p=withDefaults(pIn),nodes=buildNodes(p),n=nodes.length;
+  var periodSec=orbitPeriodMin(p.altKm)*60;
+  var totalSec=periodSec*p.orbits;
+  var dtDiv=(opts&&opts.dtDiv)||480;
+  var dt=Math.min(60,Math.max(2,periodSec/dtDiv));
+  var steps=Math.round(totalSec/dt);dt=totalSec/steps;
+  var T=nodes.map(function(){return 293;});
+  var tArr=[],tempArr=nodes.map(function(){return[];}),eclArr=[];
+  var lastOrbitStart=totalSec-periodSec;
+  var stats=nodes.map(function(){return{min:1e9,max:-1e9,sum:0,count:0};});
+  var fluxSum={solar:0,albedo:0,earthIR:0,internal:0,heater:0,emitted:0,count:0};
+  var storedStart=null,heaterTime=0;
+  for(var step=0;step<=steps;step++){
+    var t=step*dt,u=2*Math.PI*(t/periodSec);
+    var inLast=t>=lastOrbitStart-1e-9;
+    if(inLast&&storedStart===null)storedStart=T.slice();
+    if(step%Math.max(1,Math.round(steps/900))===0||step===steps){
+      tArr.push(t);eclArr.push(isEclipse(p.altKm,p.betaDeg,u));
+      nodes.forEach(function(nd,i){tempArr[i].push(T[i]-273.15);});
+    }
+    if(inLast)nodes.forEach(function(nd,i){var s=stats[i];
+      s.min=Math.min(s.min,T[i]);s.max=Math.max(s.max,T[i]);s.sum+=T[i];s.count++;});
+    if(step===steps)break;
+    var uMid=2*Math.PI*((t+dt/2)/periodSec);
+    var Qext=nodes.map(function(nd){return envFluxes(p,nd,uMid);});
+    var heater=nodes.map(function(nd,i){return (nd.heaterW&&T[i]<nd.heaterOnK)?nd.heaterW:0;});
+    if(heater[1]>0)heaterTime+=dt;
+    if(inLast){
+      Qext.forEach(function(q){fluxSum.solar+=q.solar;fluxSum.albedo+=q.albedo;fluxSum.earthIR+=q.earthIR;});
+      nodes.forEach(function(nd,i){fluxSum.internal+=nd.Qint;fluxSum.heater+=heater[i];
+        fluxSum.emitted+=nd.eps*SIGMA*nd.radArea*(Math.pow(T[i],4)-Math.pow(T_SPACE,4));});
+      fluxSum.count++;
+    }
+    // Semi-implicit Newton: F(T')=0
+    var Tn=T.slice();
+    for(var iter=0;iter<4;iter++){
+      var F=new Array(n).fill(0),J=[];
+      for(var i2=0;i2<n;i2++){J.push(new Array(n).fill(0));}
+      for(var a=0;a<n;a++){
+        var nd2=nodes[a];
+        F[a]=nd2.C*(Tn[a]-T[a])/dt-(Qext[a].solar+Qext[a].albedo+Qext[a].earthIR+nd2.Qint+heater[a])
+             +nd2.eps*SIGMA*nd2.radArea*(Math.pow(Tn[a],4)-Math.pow(T_SPACE,4));
+        J[a][a]=nd2.C/dt+4*nd2.eps*SIGMA*nd2.radArea*Math.pow(Tn[a],3);
+      }
+      CONDUCT.forEach(function(g){var i3=g[0],j3=g[1],G=g[2];
+        F[i3]-=G*(Tn[j3]-Tn[i3]);F[j3]-=G*(Tn[i3]-Tn[j3]);
+        J[i3][i3]+=G;J[j3][j3]+=G;J[i3][j3]-=G;J[j3][i3]-=G;});
+      RADCOUPLE.forEach(function(g){var i3=g[0],j3=g[1],R=g[2];
+        F[i3]-=R*(Math.pow(Tn[j3],4)-Math.pow(Tn[i3],4));
+        F[j3]-=R*(Math.pow(Tn[i3],4)-Math.pow(Tn[j3],4));
+        J[i3][i3]+=4*R*Math.pow(Tn[i3],3);J[j3][j3]+=4*R*Math.pow(Tn[j3],3);
+        J[i3][j3]-=4*R*Math.pow(Tn[j3],3);J[j3][i3]-=4*R*Math.pow(Tn[i3],3);});
+      var dT=solveLinear(J,F.map(function(v){return -v;}));
+      var maxd=0;for(var b=0;b<n;b++){Tn[b]+=dT[b];maxd=Math.max(maxd,Math.abs(dT[b]));}
+      if(maxd<1e-7)break;
+    }
+    T=Tn;
+  }
+  var avgFlux={};['solar','albedo','earthIR','internal','heater','emitted'].forEach(function(k){
+    avgFlux[k]=fluxSum[k]/Math.max(1,fluxSum.count);});
+  var absorbed=avgFlux.solar+avgFlux.albedo+avgFlux.earthIR+avgFlux.internal+avgFlux.heater;
+  var storedRate=0;
+  if(storedStart)nodes.forEach(function(nd,i){storedRate+=nd.C*(T[i]-storedStart[i])/periodSec;});
+  return {params:p,nodes:nodes,periodMin:periodSec/60,
+    eclipseFraction:eclipseFraction(p.altKm,p.betaDeg),
+    t:tArr,tempsC:tempArr,eclipse:eclArr,totalSec:totalSec,periodSec:periodSec,
+    stats:stats.map(function(s,i){return{id:nodes[i].id,name:nodes[i].name,color:nodes[i].color,
+      minC:s.min-273.15,maxC:s.max-273.15,meanC:s.sum/Math.max(1,s.count)-273.15,C:nodes[i].C};}),
+    avgFlux:avgFlux,absorbedW:absorbed,emittedW:avgFlux.emitted,
+    balanceResidualW:absorbed-avgFlux.emitted-storedRate,storedRateW:storedRate,
+    heaterDuty:heaterTime/totalSec,finalTempsK:T.slice()};
+}
+function betaSweep(pIn){
+  var p=withDefaults(pIn),out=[];
+  for(var beta=-90;beta<=90;beta+=15){
+    var q=Object.assign({},p,{betaDeg:beta,orbits:3});
+    var r=simulate(q,{dtDiv:180});
+    out.push({betaDeg:beta,eclipseFraction:r.eclipseFraction,
+      busMeanC:r.stats[0].meanC,radiatorMeanC:r.stats[3].meanC});
+  }
+  return out;
+}
+
+/* ---------- UI ---------- */
+var $=function(id){return document.getElementById(id);};
+var CONTROLS=[
+ ['altKm','軌道高度 (km)',300,36000,10,function(v){return Math.round(v);}],
+ ['betaDeg','β 角 (°)',-90,90,1,function(v){return v.toFixed(0);}],
+ ['albedo','地球反照率 albedo',0,0.6,0.01,function(v){return v.toFixed(2);}],
+ ['busPower','結構艙耗散 (W)',0,600,5,function(v){return v;}],
+ ['payloadPower','酬載耗散 (W)',0,800,5,function(v){return v;}],
+ ['radiatorArea','散熱板面積 (m²)',0.2,5,0.1,function(v){return v.toFixed(1);}],
+ ['mliEps','MLI 等效輻射率 ε*',0.01,0.3,0.005,function(v){return v.toFixed(3);}],
+ ['busAlpha','結構艙吸收率 α',0.05,0.95,0.01,function(v){return v.toFixed(2);}],
+ ['orbits','模擬圈數',2,12,1,function(v){return v;}]
+];
+var params=withDefaults(null),state={result:null,params:params};
+function buildControls(){
+  var host=$('controls');host.innerHTML='';
+  CONTROLS.forEach(function(c){
+    var div=document.createElement('div');div.className='ctl';
+    div.innerHTML='<label>'+c[1]+'<b id="v-'+c[0]+'"></b></label>'+
+      '<input type="range" id="c-'+c[0]+'" min="'+c[2]+'" max="'+c[3]+'" step="'+c[4]+'">';
+    host.appendChild(div);
+    div.querySelector('input').addEventListener('input',function(){
+      params[c[0]]=parseFloat(this.value);syncLabels();run();});
+  });
+}
+function syncControls(){CONTROLS.forEach(function(c){
+  $('c-'+c[0]).value=Math.max(c[2],Math.min(c[3],params[c[0]]));});syncLabels();}
+function syncLabels(){CONTROLS.forEach(function(c){$('v-'+c[0]).textContent=c[5](params[c[0]]);});}
+
+function drawTS(res){
+  var cv=$('ts');if(!cv||!cv.getContext)return;var ctx=cv.getContext('2d');if(!ctx)return;
+  var W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);
+  var x0=50,x1=W-14,y0=24,y1=H-34;
+  var tStart=res.totalSec-2*res.periodSec;
+  var lo=1e9,hi=-1e9;
+  res.tempsC.forEach(function(arr){arr.forEach(function(v,i){
+    if(res.t[i]>=tStart){lo=Math.min(lo,v);hi=Math.max(hi,v);}});});
+  var pad=Math.max(5,(hi-lo)*0.12);lo-=pad;hi+=pad;
+  function X(t){return x0+(t-tStart)/(2*res.periodSec)*(x1-x0);}
+  function Y(v){return y1-(v-lo)/(hi-lo)*(y1-y0);}
+  // eclipse shading
+  ctx.fillStyle='rgba(140,150,190,0.16)';
+  var inE=false,eStart=0;
+  res.t.forEach(function(t,i){if(t<tStart)return;
+    if(res.eclipse[i]&&!inE){inE=true;eStart=t;}
+    if((!res.eclipse[i]||i===res.t.length-1)&&inE){inE=false;ctx.fillRect(X(eStart),y0,X(t)-X(eStart),y1-y0);}});
+  ctx.strokeStyle='#352a52';ctx.strokeRect(x0,y0,x1-x0,y1-y0);
+  if(lo<0&&hi>0){ctx.strokeStyle='#4a3d6e';ctx.beginPath();ctx.moveTo(x0,Y(0));ctx.lineTo(x1,Y(0));ctx.stroke();}
+  ctx.fillStyle='#a99bc0';ctx.font='12px system-ui';ctx.textAlign='left';
+  ctx.fillText('溫度 (°C)　'+hi.toFixed(0)+' ~ '+lo.toFixed(0),x0,y0-7);
+  res.tempsC.forEach(function(arr,ni){
+    ctx.strokeStyle=res.nodes[ni].color;ctx.lineWidth=2;ctx.beginPath();var started=false;
+    arr.forEach(function(v,i){if(res.t[i]<tStart)return;
+      started?ctx.lineTo(X(res.t[i]),Y(v)):ctx.moveTo(X(res.t[i]),Y(v));started=true;});
+    ctx.stroke();ctx.lineWidth=1;
+    ctx.fillStyle=res.nodes[ni].color;
+    ctx.fillText(res.nodes[ni].name.split(' ')[0],x0+8+ni*92,y1+20);
+  });
+  ctx.fillStyle='#a99bc0';ctx.textAlign='right';ctx.fillText('最後兩圈 →',x1,y0-7);ctx.textAlign='left';
+}
+function drawFlux(res){
+  var cv=$('flux');if(!cv||!cv.getContext)return;var ctx=cv.getContext('2d');if(!ctx)return;
+  var W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);
+  var items=[['太陽直射',res.avgFlux.solar,'#ffd75c'],['反照 albedo',res.avgFlux.albedo,'#6fd3ff'],
+    ['地球紅外',res.avgFlux.earthIR,'#ff7ab8'],['內部耗散',res.avgFlux.internal,'#ff9d5c'],
+    ['加熱器',res.avgFlux.heater,'#5ee08a'],['輻射排出',-res.avgFlux.emitted,'#a99bc0']];
+  var max=0;items.forEach(function(it){max=Math.max(max,Math.abs(it[1]));});max*=1.15;
+  var x0=110,x1=W-70,zero=x0+(x1-x0)*0.72,bh=(H-30)/items.length;
+  ctx.strokeStyle='#4a3d6e';ctx.beginPath();ctx.moveTo(zero,8);ctx.lineTo(zero,H-16);ctx.stroke();
+  ctx.font='13px system-ui';
+  items.forEach(function(it,i){
+    var y=12+i*bh,w=Math.abs(it[1])/max*(x1-x0)*0.72;
+    ctx.fillStyle='#a99bc0';ctx.textAlign='right';ctx.fillText(it[0],x0-8,y+bh*0.62);
+    ctx.fillStyle=it[2];
+    if(it[1]>=0)ctx.fillRect(zero-w,y+3,w,bh-9);else ctx.fillRect(zero,y+3,Math.min(w,x1-zero),bh-9);
+    ctx.fillStyle='#f0eaf7';ctx.textAlign=it[1]>=0?'right':'left';
+    ctx.fillText(Math.abs(it[1]).toFixed(0)+' W',it[1]>=0?zero-w-6:zero+Math.min(w,x1-zero)+6,y+bh*0.62);
+  });
+  ctx.textAlign='left';ctx.fillStyle='#a99bc0';ctx.fillText('吸收 ←',x0,H-2);
+  ctx.textAlign='right';ctx.fillText('→ 排出',x1,H-2);ctx.textAlign='left';
+}
+function drawBeta(sweep){
+  var cv=$('beta');if(!cv||!cv.getContext)return;var ctx=cv.getContext('2d');if(!ctx)return;
+  var W=cv.width,H=cv.height;ctx.clearRect(0,0,W,H);
+  var x0=50,x1=W-50,y0=24,y1=H-36;
+  var lo=1e9,hi=-1e9;sweep.forEach(function(s){lo=Math.min(lo,s.busMeanC,s.radiatorMeanC);
+    hi=Math.max(hi,s.busMeanC,s.radiatorMeanC);});
+  var pad=Math.max(4,(hi-lo)*0.15);lo-=pad;hi+=pad;
+  function X(b){return x0+(b+90)/180*(x1-x0);}
+  function Y(v){return y1-(v-lo)/(hi-lo)*(y1-y0);}
+  ctx.strokeStyle='#352a52';ctx.strokeRect(x0,y0,x1-x0,y1-y0);
+  // eclipse fraction (scaled to plot height)
+  ctx.strokeStyle='#8c96be';ctx.setLineDash([5,4]);ctx.beginPath();
+  sweep.forEach(function(s,i){var y=y1-s.eclipseFraction/0.45*(y1-y0);
+    i?ctx.lineTo(X(s.betaDeg),y):ctx.moveTo(X(s.betaDeg),y);});
+  ctx.stroke();ctx.setLineDash([]);
+  [['busMeanC','#ff9d5c','結構艙'],['radiatorMeanC','#ff7ab8','散熱板']].forEach(function(cfg,ci){
+    ctx.strokeStyle=cfg[1];ctx.lineWidth=2;ctx.beginPath();
+    sweep.forEach(function(s,i){i?ctx.lineTo(X(s.betaDeg),Y(s[cfg[0]])):ctx.moveTo(X(s.betaDeg),Y(s[cfg[0]]));});
+    ctx.stroke();ctx.lineWidth=1;ctx.fillStyle=cfg[1];
+    ctx.fillText(cfg[2]+'平均 °C',x0+8+ci*130,y0-7);
+  });
+  ctx.fillStyle='#8c96be';ctx.fillText('食比例（虛線，0~45%）',x0+270,y0-7);
+  ctx.fillStyle='#a99bc0';
+  [-90,-45,0,45,90].forEach(function(b){ctx.textAlign='center';ctx.fillText(b+'°',X(b),y1+18);});
+  ctx.textAlign='left';ctx.fillText('β 角',x0,y1+18);
+}
+var betaCache={key:'',data:null};
+function run(){
+  var res=simulate(params);state.result=res;state.params=params;
+  function kpi(v,label){return '<div class="kpi"><b>'+v+'</b><small>'+label+'</small></div>';}
+  $('kpis').innerHTML=
+    kpi(res.periodMin.toFixed(1)+' 分','軌道週期')+
+    kpi((res.eclipseFraction*100).toFixed(1)+' %','食比例（'+(res.eclipseFraction*res.periodMin).toFixed(1)+' 分/圈）')+
+    kpi(res.stats[0].meanC.toFixed(1)+' °C','結構艙平均溫度')+
+    kpi(res.stats[3].meanC.toFixed(1)+' °C','散熱板平均溫度')+
+    kpi(Math.round(res.absorbedW)+' W','平均吸收＋耗散')+
+    kpi(Math.round(res.emittedW)+' W','平均輻射排出')+
+    kpi(res.balanceResidualW.toFixed(1)+' W','能量守恆殘差');
+  var tb=$('nodes').querySelector('tbody');tb.innerHTML='';
+  res.stats.forEach(function(s){
+    var tr=document.createElement('tr');
+    tr.innerHTML='<td><span class="dot" style="background:'+s.color+'"></span>'+s.name+'</td><td>'+
+      s.minC.toFixed(1)+'</td><td>'+s.meanC.toFixed(1)+'</td><td>'+s.maxC.toFixed(1)+'</td><td>'+(s.C/1000)+'</td>';
+    tb.appendChild(tr);
+  });
+  $('heaternote').textContent='電池恆溫加熱器（25 W，低於 5 °C 啟動）工作比 '+(res.heaterDuty*100).toFixed(0)+
+    '%；電池平均耗散含加熱器約 '+(10+res.avgFlux.heater).toFixed(0)+' W。';
+  // radiator sizing for current heat load (internal + env absorbed by bus/payload side, approx total minus array)
+  var Qreject=Math.max(10,res.absorbedW-res.avgFlux.solar*0.55);
+  var F=Math.pow(RE/(RE+params.altKm),2);
+  var Tsink=Math.pow((E_IR*F+S_SOLAR*params.albedo*F*0.5)/SIGMA,0.25)*0.55; // effective sink seen by radiator (mostly deep space)
+  var sb=$('sizing').querySelector('tbody');sb.innerHTML='';
+  [0,10,20,30,40].forEach(function(tc){
+    var A=radiatorArea(Qreject,tc+273.15,0.85,Tsink);
+    var tr=document.createElement('tr');
+    tr.innerHTML='<td>'+tc+' °C</td><td>'+A.toFixed(2)+'</td><td>'+Math.round(Qreject/A)+'</td>';
+    sb.appendChild(tr);
+  });
+  $('sizingnote').textContent='以目前平均待排熱量約 '+Math.round(Qreject)+' W、散熱板 ε=0.85、等效熱沉約 '+
+    Math.round(Tsink-273.15)+' °C 估算（已扣除太陽能板自身輻射份額，近似值）。目前設定面積 '+params.radiatorArea.toFixed(1)+' m²。';
+  drawTS(res);drawFlux(res);
+  var key=[params.altKm,params.albedo,params.busPower,params.payloadPower,params.radiatorArea,params.mliEps,params.busAlpha].join('|');
+  if(betaCache.key!==key){betaCache={key:key,data:betaSweep(params)};}
+  drawBeta(betaCache.data);
+}
+function init(){
+  buildControls();syncControls();
+  Array.prototype.forEach.call(document.querySelectorAll('[data-preset]'),function(btn){
+    btn.addEventListener('click',function(){
+      Array.prototype.forEach.call(document.querySelectorAll('[data-preset]'),function(b){b.classList.remove('on');});
+      btn.classList.add('on');
+      params=withDefaults(PRESETS[btn.getAttribute('data-preset')]);
+      syncControls();run();
+    });
+  });
+  run();
+}
+init(); // script is at end of <body>: DOM above is parsed
+
+window.__app={orbitPeriodMin:orbitPeriodMin,eclipseFraction:eclipseFraction,isEclipse:isEclipse,
+  equilibriumTemp:equilibriumTemp,radiatorArea:radiatorArea,buildNodes:buildNodes,envFluxes:envFluxes,
+  simulate:simulate,betaSweep:betaSweep,solveLinear:solveLinear,DEFAULTS:DEFAULTS,PRESETS:PRESETS,
+  withDefaults:withDefaults,state:state,constants:{SIGMA:SIGMA,RE:RE,S_SOLAR:S_SOLAR,E_IR:E_IR}};
+})();
+</script>
+</body>
+</html>
